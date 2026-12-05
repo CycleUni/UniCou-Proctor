@@ -1,6 +1,7 @@
-//! macOS. Program names come from `ps`/`lsappinfo` (no extra permissions needed). Keys cannot be swallowed from user
-//! space without Accessibility permission, so `lock_keys` is a no-op; the window is full-screen and always on top and
-//! switching away is detected and reported instead. Kiosk presentation options are a planned follow-up.
+//! macOS. Program names come from `ps`/`lsappinfo` (no extra permissions needed). Keys are not swallowed (that needs
+//! Accessibility permission); instead `lock_keys` turns on the system's kiosk presentation options, which hide the Dock
+//! and menu bar and disable Cmd+Tab, Force Quit, Hide and logout. Cmd+Q is not covered, but the window ignores close
+//! requests and the session reports it if the app disappears.
 use super::{Platform, unix_common as u};
 
 pub struct MacPlatform;
@@ -30,7 +31,28 @@ impl Platform for MacPlatform {
         let asn = u::run("lsappinfo", &["front"])?;
         parse_lsappinfo_name(&u::run("lsappinfo", &["info", "-only", "name", asn.trim()])?)
     }
-    fn lock_keys(&self, _on: bool) {}
+    fn lock_keys(&self, on: bool) {
+        // AppKit only accepts this from the main thread; the session runs on a worker thread.
+        dispatch2::DispatchQueue::main().exec_async(move || kiosk(on));
+    }
+}
+
+fn kiosk(on: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions as O};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let opts = if on {
+        // Dock and menu bar must be hidden together, or AppKit raises an exception for the combination.
+        O::HideDock
+            | O::HideMenuBar
+            | O::DisableProcessSwitching
+            | O::DisableForceQuit
+            | O::DisableSessionTermination
+            | O::DisableHideApplication
+    } else {
+        O::Default
+    };
+    NSApplication::sharedApplication(mtm).setPresentationOptions(opts);
 }
 
 #[cfg(test)]

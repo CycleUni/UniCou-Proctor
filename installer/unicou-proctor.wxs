@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- WiX v4. Build: scripts/build-msi.ps1. Installs per machine and registers unicou-proctor:// in HKLM, so lab images
+     need nothing else (no separate install step). Upgrades replace the old version in place. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="UniCou Proctor" Manufacturer="UniCou" Version="$(Version)" UpgradeCode="4DFCF77C-3139-446D-BB48-17E52281E953" Scope="perMachine" Language="1028">
+    <MajorUpgrade DowngradeErrorMessage="已安裝較新版本的 UniCou Proctor。" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="UniCou Proctor">
+        <Component Id="ProctorExe" Bitness="always64">
+          <File Id="ProctorExeFile" Source="$(ExePath)" KeyPath="yes" />
+          <RegistryKey Root="HKLM" Key="Software\Classes\unicou-proctor">
+            <RegistryValue Type="string" Value="URL:UniCou Proctor" />
+            <RegistryValue Name="URL Protocol" Type="string" Value="" />
+            <RegistryKey Key="shell\open\command">
+              <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]unicou-proctor.exe&quot; &quot;%1&quot;" />
+            </RegistryKey>
+          </RegistryKey>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="UniCou Proctor" Level="1">
+      <ComponentRef Id="ProctorExe" />
+    </Feature>
+  </Package>
+</Wix>
