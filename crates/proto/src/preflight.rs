@@ -16,6 +16,8 @@ pub struct PreflightReport {
     /// SHA-256 of the agent executable, so the server can allow-list released builds.
     pub exe_sha256: String,
     pub os: String,
+    /// What the signed release list says about this build; the server also checks `exe_sha256` itself.
+    pub build_status: crate::manifest::BuildStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,7 @@ mod tests {
             debugger: false,
             exe_sha256: String::new(),
             os: "test".into(),
+            build_status: crate::manifest::BuildStatus::Verified,
         }
     }
 

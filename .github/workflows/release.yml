@@ -1,0 +1,52 @@
+name: release
+# Tag vX.Y.Z -> builds the agent on each OS with the deterministic script, attaches a build-provenance attestation
+# (proves the file came from this repository's workflow) and uploads the files with a hash list.
+# The signed release manifest is NOT made here: the release key stays offline. After the run, download the assets and use
+# `release-tool draft` + `release-tool sign` (see docs/RELEASING.md), then publish release-manifest.json.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x86_64, exe: unicou-proctor }
+          - { os: macos-latest, name: macos-aarch64, exe: unicou-proctor }
+          - { os: windows-latest, name: windows-x86_64, exe: unicou-proctor.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev pkg-config
+      - run: ./scripts/build-release.sh | tee hash.txt
+        shell: bash
+      - name: Name the files by platform
+        shell: bash
+        run: |
+          mkdir out
+          cp target/release/${{ matrix.exe }} out/unicou-proctor-${{ matrix.name }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          cp hash.txt out/sha256-${{ matrix.name }}.txt
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/unicou-proctor-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" assets/* --repo "${{ github.repository }}" --draft --title "${{ github.ref_name }}" --notes "Unsigned draft: add release-manifest.json (see docs/RELEASING.md), then publish."

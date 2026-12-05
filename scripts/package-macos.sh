@@ -2,7 +2,8 @@
 # Builds "UniCou Proctor.app" so macOS knows the unicou-proctor:// scheme (it is declared in Info.plist; a bare binary cannot register it).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release -p unicou-proctor
+# Same deterministic build as the release workflow, so the executable's hash matches the signed manifest.
+./scripts/build-release.sh
 APP="target/UniCou Proctor.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"

@@ -24,6 +24,16 @@ pub use linux::LinuxPlatform as Native;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 compile_error!("UniCou Proctor supports Windows, macOS and Linux");
 
+/// A session key held by the machine's TPM, when the platform has one and it works. Only Windows implements this.
+#[cfg(windows)]
+pub fn tpm_key() -> Option<Box<dyn crate::devkey::DeviceKey>> {
+    windows_impl::tpm_key()
+}
+#[cfg(not(windows))]
+pub fn tpm_key() -> Option<Box<dyn crate::devkey::DeviceKey>> {
+    None
+}
+
 pub fn own_exe_name() -> String {
     std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default()
 }

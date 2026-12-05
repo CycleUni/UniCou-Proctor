@@ -1,5 +1,5 @@
 //! Request/response shapes of the Proctor endpoints, per UniCou `docs/05-proctor-api.md` §4.
-use crate::{config::ProctorConfig, events::Event, preflight::PreflightReport};
+use crate::{attest::DeviceKeyInfo, config::ProctorConfig, events::Event, preflight::PreflightReport};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -8,6 +8,8 @@ pub struct ExchangeReq<'a> {
     pub machine_name: &'a str,
     pub agent_version: &'a str,
     pub os: &'a str,
+    /// Public half of this session's device key; later requests are signed with the private half.
+    pub device_key: &'a DeviceKeyInfo,
 }
 
 #[derive(Debug, Deserialize)]

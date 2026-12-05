@@ -279,3 +279,63 @@ impl Platform for WindowsPlatform {
         LOCKED.store(on, Ordering::Relaxed);
     }
 }
+
+/// A P-256 signing key made by the TPM-backed "Microsoft Platform Crypto Provider". It is created without a name, so it
+/// is never stored: the TPM holds it until the handle is freed (when the process ends), and it cannot be exported.
+/// `None` when there is no usable TPM (the caller then uses a software key). Not yet run on real hardware.
+struct TpmKey(windows::Win32::Security::Cryptography::NCRYPT_KEY_HANDLE, String);
+
+// The handle is an opaque id owned by this struct and only used through `&self` calls into the provider.
+unsafe impl Send for TpmKey {}
+unsafe impl Sync for TpmKey {}
+
+impl crate::devkey::DeviceKey for TpmKey {
+    fn info(&self) -> unicou_proctor_proto::attest::DeviceKeyInfo {
+        use unicou_proctor_proto::attest::{Alg, DeviceKeyInfo, Storage};
+        DeviceKeyInfo { alg: Alg::EcdsaP256, public: self.1.clone(), storage: Storage::Tpm }
+    }
+    fn sign(&self, msg: &[u8]) -> Option<String> {
+        use base64::{Engine, engine::general_purpose::STANDARD as B64};
+        use sha2::{Digest, Sha256};
+        use windows::Win32::Security::Cryptography::{NCRYPT_FLAGS, NCryptSignHash};
+        let hash = Sha256::digest(msg);
+        let mut sig = [0u8; 64];
+        let mut n = 0u32;
+        // SAFETY: the buffers outlive the call; the handle is valid until `drop`.
+        unsafe { NCryptSignHash(self.0, None, &hash, Some(&mut sig), &mut n, NCRYPT_FLAGS(0)) }.ok()?;
+        (n == 64).then(|| B64.encode(sig))
+    }
+}
+
+impl Drop for TpmKey {
+    fn drop(&mut self) {
+        // SAFETY: freeing the handle this struct owns, once.
+        let _ = unsafe {
+            windows::Win32::Security::Cryptography::NCryptFreeObject(windows::Win32::Security::Cryptography::NCRYPT_HANDLE(self.0.0))
+        };
+    }
+}
+
+pub fn tpm_key() -> Option<Box<dyn crate::devkey::DeviceKey>> {
+    use base64::{Engine, engine::general_purpose::STANDARD as B64};
+    use windows::Win32::Security::Cryptography::*;
+    use windows::core::PCWSTR;
+    // SAFETY: plain CNG calls with local out-parameters; every handle is checked and released on failure.
+    unsafe {
+        let mut prov = NCRYPT_PROV_HANDLE::default();
+        NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0).ok()?;
+        let mut key = NCRYPT_KEY_HANDLE::default();
+        let made = NCryptCreatePersistedKey(prov, &mut key, BCRYPT_ECDSA_P256_ALGORITHM, PCWSTR::null(), CERT_KEY_SPEC(0), NCRYPT_FLAGS(0))
+            .and_then(|_| NCryptFinalizeKey(key, NCRYPT_FLAGS(0)));
+        let _ = NCryptFreeObject(NCRYPT_HANDLE(prov.0));
+        made.ok()?;
+        let mut blob = [0u8; 72]; // BCRYPT_ECCKEY_BLOB (magic, length) + X + Y for P-256
+        let mut n = 0u32;
+        let exported = NCryptExportKey(key, None, BCRYPT_ECCPUBLIC_BLOB, None, Some(&mut blob), &mut n, NCRYPT_FLAGS(0));
+        if exported.is_err() || n != 72 {
+            let _ = NCryptFreeObject(NCRYPT_HANDLE(key.0));
+            return None;
+        }
+        Some(Box::new(TpmKey(key, B64.encode(&blob[8..]))))
+    }
+}

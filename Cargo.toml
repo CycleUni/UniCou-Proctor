@@ -1,3 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/agent","crates/proto", "crates/agent"]
+members = ["crates/agent", "crates/proto", "crates/release-tool"]
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = "symbols"
+debug = false

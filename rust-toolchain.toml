@@ -1,0 +1,4 @@
+# Pinned so that everyone builds with the same compiler: a build can only be reproduced with the same toolchain.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

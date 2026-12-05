@@ -34,16 +34,18 @@ While a whitelist is active, Alt+Tab / Cmd+Tab work, the exam window is not forc
 allowed is reported and the exam window is pulled back.
 
 Security coverage, limits and what the server still has to add: [`docs/SECURITY.md`](docs/SECURITY.md).
+Release trust chain and signing: [`docs/RELEASING.md`](docs/RELEASING.md). Locked-down lab machines: [`docs/MANAGED-LABS.md`](docs/MANAGED-LABS.md).
 
 ## Develop
 
 ```bash
 cargo test                       # proto + agent logic, any OS
 cargo check --target x86_64-pc-windows-msvc   # after: rustup target add x86_64-pc-windows-msvc
+./scripts/repro-check.sh         # builds twice from different directories, compares hashes
 cargo run -p unicou-proctor -- --dev "unicou-proctor://start?token=…&api=http://localhost:8787"
 ```
 
 Linux needs `libwebkit2gtk-4.1-dev libgtk-3-dev libssl-dev pkg-config` to build.
 
-Not verified on this machine: Linux build and the MSI (CI only), and everything that touches a real Windows desktop or macOS kiosk mode at runtime.
+Not verified on this machine: Linux build and the MSI (CI only), the Windows TPM key and Windows/Linux reproducibility (CI only), and everything that touches a real Windows desktop or macOS kiosk mode at runtime.
 Assumed, not yet in the server spec: endpoints live under `/api/v1/proctor/*`, and events are sent as `{"events":[…]}`.

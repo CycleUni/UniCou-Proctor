@@ -3,6 +3,7 @@
 //!   unicou-proctor --install | --uninstall                          register / remove the protocol (run by the lab-image installer)
 //!   --dev                                                           allow http://localhost API (development only)
 mod api;
+mod devkey;
 mod install;
 mod platform;
 mod session;
@@ -54,6 +55,27 @@ fn single_instance() -> bool {
     true
 }
 
+/// Release public key compiled in (`release/release-key.pub`); anything but 64 hex characters means "none pinned".
+const RELEASE_KEY: &str = include_str!("../../../release/release-key.pub");
+
+/// Where the signed release list is published (`release/manifest-url.txt`), e.g. a GitHub release asset. Anything that is
+/// not an https URL means "next to the API". Plain http is never used for it.
+const MANIFEST_URL: &str = include_str!("../../../release/manifest-url.txt");
+
+fn manifest_url() -> Option<url::Url> {
+    url::Url::parse(MANIFEST_URL.trim()).ok().filter(|u| u.scheme() == "https")
+}
+
+/// What the signed release list says about this very executable.
+fn build_status(api: &api::HttpApi, hash: &str) -> unicou_proctor_proto::manifest::BuildStatus {
+    use unicou_proctor_proto::manifest;
+    let pinned = manifest::parse_pubkey(RELEASE_KEY);
+    // Only fetch when there is a key to check it against.
+    let fetched = pinned.and_then(|_| api.release_manifest(manifest_url().as_ref()));
+    let build = manifest::Build { version: session::VERSION, os: std::env::consts::OS, arch: std::env::consts::ARCH, sha256: hash };
+    manifest::evaluate(pinned.as_ref(), fetched.as_deref(), &build, now_ms())
+}
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -101,13 +123,19 @@ fn main() {
                 return;
             }
         };
-        let api = api::HttpApi::new(req.api);
+        let Some(key) = devkey::new_key() else {
+            eprintln!("no secure random source; cannot start");
+            return;
+        };
+        let api = api::HttpApi::new(req.api, key);
+        let hash = exe_sha256();
+        let build_status = build_status(&api, &hash);
         let outcome = session::run(
             &api,
             &Native,
             &shell,
             &req.token,
-            &session::Env { exe_sha256: &exe_sha256(), catalog: &load_catalog() },
+            &session::Env { exe_sha256: &hash, build_status, catalog: &load_catalog() },
             &now_ms,
             &|ms| std::thread::sleep(Duration::from_millis(ms)),
         );

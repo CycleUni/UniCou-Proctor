@@ -13,6 +13,7 @@ use unicou_proctor_proto::{
     events::{BlurTracker, Event, Kind},
     focus::foreground_allowed,
     heartbeat::{Link, LinkMonitor},
+    manifest::BuildStatus,
     preflight::{self, PreflightReport},
     wire::ExchangeResp,
 };
@@ -31,7 +32,7 @@ pub enum Outcome {
 }
 
 /// Facts gathered locally and checked against the server's rules.
-pub fn gather_report(p: &dyn Platform, cfg: &ProctorConfig, exe_sha256: &str) -> PreflightReport {
+pub fn gather_report(p: &dyn Platform, cfg: &ProctorConfig, exe_sha256: &str, build_status: BuildStatus) -> PreflightReport {
     PreflightReport {
         monitors: p.monitor_count(),
         is_vm: p.is_vm(),
@@ -41,6 +42,7 @@ pub fn gather_report(p: &dyn Platform, cfg: &ProctorConfig, exe_sha256: &str) ->
         debugger: p.debugger_attached(),
         exe_sha256: exe_sha256.into(),
         os: std::env::consts::OS.into(),
+        build_status,
     }
 }
 
@@ -57,6 +59,15 @@ fn describe(v: &preflight::Violation) -> String {
         BlockedProcess(n) => format!("請先關閉 {n}"),
         RemoteSession => "不可在遠端桌面連線中考試".into(),
         DebuggerAttached => "偵測到偵錯工具，請關閉後重新開始".into(),
+    }
+}
+
+fn build_message(s: BuildStatus) -> &'static str {
+    match s {
+        BuildStatus::Revoked => "這個版本已被停用，請重新下載最新版的 UniCou Proctor",
+        BuildStatus::Outdated => "這個版本太舊，請更新 UniCou Proctor",
+        BuildStatus::BadSignature => "版本清單驗證失敗，請確認網路環境後重試",
+        _ => "這不是官方發行的 UniCou Proctor，請從考試單位提供的位置重新下載",
     }
 }
 
@@ -233,10 +244,11 @@ fn preflight_loop(
     shell: &dyn Shell,
     cfg: &ProctorConfig,
     exe_sha256: &str,
+    build_status: BuildStatus,
     sleep: &dyn Fn(u64),
 ) -> Result<bool, ApiError> {
     loop {
-        let report = gather_report(p, cfg, exe_sha256);
+        let report = gather_report(p, cfg, exe_sha256, build_status);
         let local: Vec<String> = preflight::violations(cfg, &report).iter().map(describe).collect();
         // Always ask the server: it is the authority, and the local list is only for showing what to fix.
         let resp = api.preflight(&report)?;
@@ -258,6 +270,7 @@ fn preflight_loop(
 /// What the machine brings to a session besides the OS: its own hash and the lab's allowed-programs catalog.
 pub struct Env<'a> {
     pub exe_sha256: &'a str,
+    pub build_status: BuildStatus,
     pub catalog: &'a Catalog,
 }
 
@@ -282,7 +295,15 @@ pub fn run(
     let named = std::mem::take(&mut ex.config.allowed_apps);
     ex.config.allowed_apps = env.catalog.allowed_exes(&named);
     let whitelist = !ex.config.allowed_apps.is_empty();
-    match preflight_loop(api, p, shell, &ex.config, env.exe_sha256, sleep) {
+    if ex.config.mode.restricts() && env.build_status.blocks() {
+        // The signed release list says this is not an official, current build. Say so and stay until the window closes.
+        shell.notice(Notice::Preflight(vec![build_message(env.build_status).into()]));
+        while !shell.closed() {
+            sleep(TICK_MS);
+        }
+        return Outcome::Ended;
+    }
+    match preflight_loop(api, p, shell, &ex.config, env.exe_sha256, env.build_status, sleep) {
         Ok(true) => {}
         Ok(false) => return Outcome::Ended,
         Err(e) => {

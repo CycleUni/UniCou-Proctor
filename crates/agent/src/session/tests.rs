@@ -5,6 +5,7 @@ use unicou_proctor_proto::{
     catalog::Catalog,
     config::Mode,
     events::Event,
+    manifest::BuildStatus,
     wire::{ExchangeResp, HeartbeatResp, PreflightReq, PreflightResp},
 };
 
@@ -209,7 +210,7 @@ fn tk(m: &mut Monitor, api: &FakeApi, t: u64) {
 }
 fn env() -> Env<'static> {
     static EMPTY: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
-    Env { exe_sha256: "h", catalog: EMPTY.get_or_init(Catalog::default) }
+    Env { exe_sha256: "h", build_status: BuildStatus::Verified, catalog: EMPTY.get_or_init(Catalog::default) }
 }
 fn kinds(api: &FakeApi) -> Vec<Kind> {
     api.sent.borrow().iter().map(|e| e.kind).collect()
@@ -352,7 +353,7 @@ fn teacher_can_allow_a_baseline_program() {
     let c = ProctorConfig { allowed_apps: vec!["AnyDesk.exe".into()], ..cfg() };
     let p = FakePlatform::new();
     p.exes.borrow_mut().push("anydesk.exe".into());
-    assert!(gather_report(&p, &c, "h").blocked_found.is_empty());
+    assert!(gather_report(&p, &c, "h", BuildStatus::Verified).blocked_found.is_empty());
 }
 
 #[test]
@@ -365,6 +366,30 @@ fn enforce_locks_everything_and_releases_at_the_end() {
     assert!(p.ever_locked.get() && sh.ever_protected.get());
     assert!(p.clipboard_clears.get() >= 1);
     assert!(!p.keys.get() && !p.hardened.get() && !sh.protected.get(), "all released");
+}
+
+#[test]
+fn a_revoked_build_is_stopped_before_preflight_in_enforce_mode() {
+    let (api, p, sh) = (FakeApi::default(), FakePlatform::new(), FakeShell::new());
+    api.preflight_ok.set(true);
+    let e = Env { exe_sha256: "h", build_status: BuildStatus::Revoked, catalog: &Catalog::default() };
+    sh.close();
+    assert_eq!(run(&api, &p, &sh, "good", &e, &|| 0, &|_| {}), Outcome::Ended);
+    assert!(sh.opened.borrow().is_none(), "exam never opens");
+    assert!(!p.ever_locked.get() && !p.hardened.get());
+    assert!(matches!(&sh.notices.borrow()[0], Notice::Preflight(l) if l[0].contains("停用")));
+}
+
+#[test]
+fn unjudged_builds_are_left_to_the_server() {
+    for status in [BuildStatus::Unpinned, BuildStatus::Unavailable] {
+        let (api, p, sh) = (FakeApi::default(), FakePlatform::new(), FakeShell::new());
+        api.preflight_ok.set(true);
+        let e = Env { exe_sha256: "h", build_status: status, catalog: &Catalog::default() };
+        let closer = |_| sh.close();
+        run(&api, &p, &sh, "good", &e, &|| 0, &closer);
+        assert!(sh.opened.borrow().is_some(), "{status:?} must not lock students out");
+    }
 }
 
 #[test]
@@ -466,7 +491,7 @@ fn whitelist_starts_catalog_apps_and_keeps_switching_open() {
     api.0.preflight_ok.set(true);
     let (p, sh) = (FakePlatform::new(), FakeShell::new());
     let cat = catalog();
-    let env = Env { exe_sha256: "h", catalog: &cat };
+    let env = Env { exe_sha256: "h", build_status: BuildStatus::Verified, catalog: &cat };
     let closer = |_| sh.close();
     run(&api, &p, &sh, "good", &env, &|| 0, &closer);
     // Only the catalog entry with a path is started; the unknown name from the server is never executed.
