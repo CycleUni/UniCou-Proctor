@@ -16,12 +16,14 @@ pub struct Mods {
     pub shift: bool,
 }
 
-pub fn should_block(vk: u32, m: Mods) -> bool {
+/// `allow_switch`: the exam permits other programs (a whitelist), so Alt+Tab / Alt+Esc must keep working. The Windows key,
+/// Ctrl+Esc, Alt+F4 and similar stay blocked; keeping to the allowed programs is then enforced by focus checks.
+pub fn should_block(vk: u32, m: Mods, allow_switch: bool) -> bool {
     match vk {
         VK_LWIN | VK_RWIN | VK_APPS | VK_SNAPSHOT => true,
-        VK_TAB => m.alt,              // Alt+Tab
-        VK_ESCAPE => m.alt || m.ctrl, // Alt+Esc, Ctrl+Esc (Start menu); Ctrl+Shift+Esc is Task Manager
-        VK_F4 => m.alt,               // Alt+F4 closes the exam window
+        VK_TAB => m.alt && !allow_switch,                // Alt+Tab
+        VK_ESCAPE => (m.alt && !allow_switch) || m.ctrl, // Alt+Esc; Ctrl+Esc opens Start
+        VK_F4 => m.alt,                                  // Alt+F4 closes the exam window
         _ => false,
     }
 }
@@ -34,16 +36,26 @@ mod tests {
     fn blocks_switching_keys() {
         let alt = Mods { alt: true, ..Default::default() };
         let ctrl = Mods { ctrl: true, ..Default::default() };
-        assert!(should_block(VK_LWIN, Mods::default()));
-        assert!(should_block(VK_TAB, alt));
-        assert!(should_block(VK_F4, alt));
-        assert!(should_block(VK_ESCAPE, ctrl));
+        assert!(should_block(VK_LWIN, Mods::default(), false));
+        assert!(should_block(VK_TAB, alt, false));
+        assert!(should_block(VK_F4, alt, false));
+        assert!(should_block(VK_ESCAPE, ctrl, false));
     }
 
     #[test]
     fn leaves_normal_typing_alone() {
-        assert!(!should_block(VK_TAB, Mods::default()));
-        assert!(!should_block(b'A' as u32, Mods { ctrl: true, ..Default::default() }));
-        assert!(!should_block(VK_F4, Mods::default()));
+        assert!(!should_block(VK_TAB, Mods::default(), false));
+        assert!(!should_block(b'A' as u32, Mods { ctrl: true, ..Default::default() }, false));
+        assert!(!should_block(VK_F4, Mods::default(), false));
+    }
+
+    #[test]
+    fn whitelist_keeps_alt_tab_but_nothing_else_opens_up() {
+        let alt = Mods { alt: true, ..Default::default() };
+        assert!(!should_block(VK_TAB, alt, true));
+        assert!(!should_block(VK_ESCAPE, alt, true));
+        assert!(should_block(VK_LWIN, Mods::default(), true));
+        assert!(should_block(VK_F4, alt, true));
+        assert!(should_block(VK_ESCAPE, Mods { ctrl: true, ..Default::default() }, true));
     }
 }

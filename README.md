@@ -24,6 +24,17 @@ The honest limit: Windows and macOS restrict switching; Linux only detects and r
 unless the room is otherwise locked down. The MSI needs the WebView2 runtime (built into Windows 11; install the
 Evergreen runtime on the lab image for Windows 10).
 
+## Allowed programs (programming exams)
+
+The exam names programs (`allowed_apps`, by id or executable); the lab decides what that means with `apps.json`
+(see `installer/apps.example.json`): `%ProgramData%\UniCou Proctor\apps.json` on Windows,
+`/Library/Application Support/UniCou Proctor/apps.json` on macOS, `/etc/unicou-proctor/apps.json` on Linux
+(`UNICOU_PROCTOR_APPS` overrides it for development). Only entries in that file with a `path` are ever started.
+While a whitelist is active, Alt+Tab / Cmd+Tab work, the exam window is not forced on top, and a program that is not
+allowed is reported and the exam window is pulled back.
+
+Security coverage, limits and what the server still has to add: [`docs/SECURITY.md`](docs/SECURITY.md).
+
 ## Develop
 
 ```bash

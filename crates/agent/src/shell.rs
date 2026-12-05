@@ -20,4 +20,10 @@ pub trait Shell {
     fn notice(&self, n: Notice);
     /// True once the student or the system closed the window.
     fn closed(&self) -> bool;
+    /// Hide the window contents from screenshots, recordings and screen sharing where the OS allows it.
+    fn protect_capture(&self, on: bool);
+    /// Other programs are permitted: stop keeping the exam window on top of everything.
+    fn allow_other_apps(&self, on: bool);
+    /// Pull the exam window back to the front (used when a program that is not allowed has focus).
+    fn refocus(&self);
 }

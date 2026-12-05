@@ -1,0 +1,12 @@
+{
+  "apps": [
+    {
+      "id": "vscode",
+      "exe": "Code.exe",
+      "path": "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+      "args": ["--disable-extensions", "--disable-workspace-trust"]
+    },
+    { "id": "excel", "exe": "EXCEL.EXE", "path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE", "autostart": false },
+    { "id": "notepad", "exe": "notepad.exe" }
+  ]
+}

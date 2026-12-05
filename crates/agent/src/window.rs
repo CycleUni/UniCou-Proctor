@@ -16,6 +16,9 @@ use wry::WebViewBuilder;
 enum Cmd {
     Open(String),
     Notice(Notice),
+    Protect(bool),
+    AllowOthers(bool),
+    Refocus,
     Quit,
 }
 
@@ -39,6 +42,15 @@ impl Shell for WindowShell {
     fn closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
+    fn protect_capture(&self, on: bool) {
+        let _ = self.proxy.send_event(Cmd::Protect(on));
+    }
+    fn allow_other_apps(&self, on: bool) {
+        let _ = self.proxy.send_event(Cmd::AllowOthers(on));
+    }
+    fn refocus(&self) {
+        let _ = self.proxy.send_event(Cmd::Refocus);
+    }
 }
 
 fn esc(s: &str) -> String {
@@ -54,6 +66,15 @@ fn page(title: &str, lines: &[String]) -> String {
         items
     )
 }
+
+/// Runs in every page of the exam window before its own scripts: removes the cheap routes out of the page.
+const HARDEN_JS: &str = r#"(()=>{
+const stop=e=>{e.preventDefault();e.stopPropagation();};
+['contextmenu','dragstart','drop','dragover'].forEach(t=>addEventListener(t,stop,true));
+addEventListener('keydown',e=>{const k=(e.key||'').toLowerCase();
+ if(e.key==='F12'||e.key==='PrintScreen'||(e.ctrlKey&&['p','s','u','o'].includes(k))||(e.ctrlKey&&e.shiftKey&&['i','j','c'].includes(k)))stop(e);},true);
+window.print=()=>{};
+})();"#;
 
 fn overlay_script(text: Option<&str>) -> String {
     match text {
@@ -87,18 +108,26 @@ where
 
     let origin: Arc<Mutex<Option<String>>> = Arc::default();
     let nav_origin = origin.clone();
-    let webview = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_html(page("UniCou Proctor", &["正在準備考試環境…".to_string()]))
         .with_incognito(true)
         .with_devtools(false)
+        .with_initialization_script(HARDEN_JS)
+        .with_download_started_handler(|_, _| false)
+        .with_drag_drop_handler(|_| true)
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_navigation_handler(move |u| match Url::parse(&u) {
             Ok(url) if url.scheme() == "about" || url.scheme() == "data" => true,
             Ok(url) => nav_origin.lock().unwrap().as_deref() == Some(url.origin().ascii_serialization().as_str()),
             Err(_) => false,
-        })
-        .build(&window)
-        .expect("webview");
+        });
+    #[cfg(windows)]
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        // No F5/Ctrl+F/Ctrl+P/zoom etc. from the browser itself, and no built-in right-click menu.
+        builder.with_browser_accelerator_keys(false).with_default_context_menus(false)
+    };
+    let webview = builder.build(&window).expect("webview");
 
     let shell = WindowShell {
         proxy: event_loop.create_proxy(),
@@ -132,6 +161,9 @@ where
                     Notice::LinkWarning => webview.evaluate_script(&overlay_script(Some("與伺服器的連線不穩，請檢查網路"))),
                 };
             }
+            Event::UserEvent(Cmd::Protect(on)) => window.set_content_protection(on),
+            Event::UserEvent(Cmd::AllowOthers(on)) => window.set_always_on_top(!on),
+            Event::UserEvent(Cmd::Refocus) => window.set_focus(),
             Event::UserEvent(Cmd::Quit) => {
                 closed.store(true, Ordering::Relaxed);
                 *flow = ControlFlow::Exit;

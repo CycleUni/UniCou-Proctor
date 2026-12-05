@@ -9,6 +9,13 @@ pub struct PreflightReport {
     pub is_vm: bool,
     pub blocked_found: Vec<String>,
     pub agent_version: String,
+    /// The exam is being run inside a remote-desktop session.
+    pub remote_session: bool,
+    /// A debugger is attached to the agent.
+    pub debugger: bool,
+    /// SHA-256 of the agent executable, so the server can allow-list released builds.
+    pub exe_sha256: String,
+    pub os: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +23,8 @@ pub enum Violation {
     MultipleMonitors(u32),
     VirtualMachine,
     BlockedProcess(String),
+    RemoteSession,
+    DebuggerAttached,
 }
 
 /// Executable names compare case-insensitively and ignore any directory part.
@@ -41,6 +50,12 @@ pub fn violations(cfg: &ProctorConfig, r: &PreflightReport) -> Vec<Violation> {
     if cfg.block_vm && r.is_vm {
         v.push(Violation::VirtualMachine);
     }
+    if r.remote_session {
+        v.push(Violation::RemoteSession);
+    }
+    if r.debugger {
+        v.push(Violation::DebuggerAttached);
+    }
     v.extend(r.blocked_found.iter().cloned().map(Violation::BlockedProcess));
     v
 }
@@ -50,6 +65,19 @@ mod tests {
     use super::*;
     use crate::config::Mode;
 
+    fn clean() -> PreflightReport {
+        PreflightReport {
+            monitors: 1,
+            is_vm: false,
+            blocked_found: vec![],
+            agent_version: "0".into(),
+            remote_session: false,
+            debugger: false,
+            exe_sha256: String::new(),
+            os: "test".into(),
+        }
+    }
+
     fn cfg() -> ProctorConfig {
         ProctorConfig {
             mode: Mode::Enforce,
@@ -57,6 +85,8 @@ mod tests {
             block_vm: true,
             blocked_processes: vec!["LINE.exe".into()],
             allowed_apps: vec![],
+            block_clipboard: true,
+            protect_capture: true,
             heartbeat_grace_s: 15,
         }
     }
@@ -69,9 +99,11 @@ mod tests {
 
     #[test]
     fn reports_every_violation() {
-        let r = PreflightReport { monitors: 2, is_vm: true, blocked_found: vec!["line.exe".into()], agent_version: "0".into() };
+        let r = PreflightReport { monitors: 2, is_vm: true, blocked_found: vec!["line.exe".into()], ..clean() };
         assert_eq!(violations(&cfg(), &r).len(), 3);
-        let ok = PreflightReport { monitors: 1, is_vm: false, blocked_found: vec![], agent_version: "0".into() };
+        let both = PreflightReport { remote_session: true, debugger: true, ..clean() };
+        assert_eq!(violations(&cfg(), &both), vec![Violation::RemoteSession, Violation::DebuggerAttached]);
+        let ok = clean();
         assert!(violations(&cfg(), &ok).is_empty());
     }
 
@@ -80,7 +112,7 @@ mod tests {
         let mut c = cfg();
         c.single_monitor = false;
         c.block_vm = false;
-        let r = PreflightReport { monitors: 3, is_vm: true, blocked_found: vec![], agent_version: "0".into() };
+        let r = PreflightReport { monitors: 3, is_vm: true, ..clean() };
         assert!(violations(&c, &r).is_empty());
     }
 }

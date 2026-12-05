@@ -10,6 +10,8 @@ pub enum Kind {
     Vm,
     BlockedProcess,
     WindowSwitch,
+    Overlay,
+    Remote,
     Tamper,
 }
 

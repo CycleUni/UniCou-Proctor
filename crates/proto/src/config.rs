@@ -9,6 +9,13 @@ pub enum Mode {
     Enforce,
 }
 
+impl Mode {
+    /// Locking things down (keys, clipboard, capture, OS shortcuts) happens only when enforcing; `record` observes.
+    pub fn restricts(self) -> bool {
+        self == Mode::Enforce
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProctorConfig {
     pub mode: Mode,
@@ -20,6 +27,12 @@ pub struct ProctorConfig {
     pub blocked_processes: Vec<String>,
     #[serde(default)]
     pub allowed_apps: Vec<String>,
+    /// Empty the clipboard and keep it empty during the exam (enforce only).
+    #[serde(default = "yes")]
+    pub block_clipboard: bool,
+    /// Hide the exam window from screenshots, recordings and screen sharing (enforce only).
+    #[serde(default = "yes")]
+    pub protect_capture: bool,
     #[serde(default = "default_grace")]
     pub heartbeat_grace_s: u32,
 }

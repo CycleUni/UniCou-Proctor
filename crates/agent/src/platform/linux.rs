@@ -7,6 +7,11 @@ use unicou_proctor_proto::vm;
 
 pub struct LinuxPlatform;
 
+/// `/proc/self/status` has `TracerPid: <pid>`; non-zero means something is tracing (debugging) this process.
+pub fn tracer_pid(status: &str) -> u32 {
+    status.lines().find_map(|l| l.strip_prefix("TracerPid:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+}
+
 fn dmi(name: &str) -> String {
     fs::read_to_string(format!("/sys/class/dmi/id/{name}")).map(|s| s.trim().to_owned()).unwrap_or_default()
 }
@@ -61,12 +66,33 @@ impl Platform for LinuxPlatform {
     fn can_see_foreground(&self) -> bool {
         on_x11() && u::run("xdotool", &["version"]).is_some()
     }
+    fn debugger_attached(&self) -> bool {
+        fs::read_to_string("/proc/self/status").map(|s| tracer_pid(&s) != 0).unwrap_or(false)
+    }
+    fn remote_session(&self) -> bool {
+        u::ssh_session()
+    }
+    fn clear_clipboard(&self) {
+        // Wayland first, then the two common X11 tools; each only matters if installed.
+        u::clear_clipboard_with(&[
+            ("wl-copy", &["--clear"]),
+            ("xclip", &["-selection", "clipboard", "-i", "/dev/null"]),
+            ("xsel", &["-bc"]),
+        ]);
+    }
     fn lock_keys(&self, _on: bool) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_tracer_pid() {
+        assert_eq!(tracer_pid("Name:\tx\nTracerPid:\t0\n"), 0);
+        assert_eq!(tracer_pid("Name:\tx\nTracerPid:\t4242\n"), 4242);
+        assert_eq!(tracer_pid("garbage"), 0);
+    }
 
     #[test]
     fn counts_connected_connectors() {

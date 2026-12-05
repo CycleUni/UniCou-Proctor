@@ -3,6 +3,8 @@ use super::Platform;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use unicou_proctor_proto::keys::{self, Mods};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+use windows::Win32::System::Diagnostics::Debug::IsDebuggerPresent;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -10,15 +12,114 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, MSG,
-    SM_CMONITORS, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL,
+    CallNextHookEx, DispatchMessageW, EnumWindows, GWL_EXSTYLE, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, KBDLLHOOKSTRUCT, MSG, SM_CMONITORS, SM_REMOTESESSION, SetWindowsHookExW,
+    TranslateMessage, WH_KEYBOARD_LL, WS_EX_TOPMOST,
 };
-use windows::core::PWSTR;
+use windows::core::{BOOL, PWSTR};
 
 static LOCKED: AtomicBool = AtomicBool::new(false);
+static ALLOW_SWITCH: AtomicBool = AtomicBool::new(false);
 static HOOK_STARTED: AtomicU32 = AtomicU32::new(0);
 
 pub struct WindowsPlatform;
+
+/// Shell and system windows that are legitimately top-most; everything else drawing over the exam is reported.
+const OVERLAY_IGNORE: &[&str] = &[
+    "explorer.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "textinputhost.exe",
+    "applicationframehost.exe",
+    "dwm.exe",
+    "ctfmon.exe",
+    "lockapp.exe",
+    "sihost.exe",
+    "systemsettings.exe",
+    "securityhealthsystray.exe",
+];
+
+unsafe extern "system" fn collect_topmost(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let out = unsafe { &mut *(lparam.0 as *mut Vec<String>) };
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+            return BOOL(1);
+        }
+        let mut r = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() || r.right - r.left < 50 || r.bottom - r.top < 50 {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == std::process::id() {
+            return BOOL(1);
+        }
+        if let Some(path) = exe_of_pid(pid) {
+            out.push(path);
+        }
+    }
+    BOOL(1)
+}
+
+fn exe_of_pid(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+// --- OS escape routes -------------------------------------------------------------------------------------------
+// Per-user policies (no administrator needed): Task Manager, Lock, Change password, Sign out, Shut down. The previous
+// values are saved to a file first, so a crash can be repaired at the next start (`harden_os(false)` is idempotent).
+const POLICIES: &[(&str, &str)] = &[
+    (r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableLockWorkstation"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableChangePassword"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoLogoff"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoClose"),
+];
+
+fn saved_state_path() -> std::path::PathBuf {
+    std::path::Path::new(&std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("UniCou Proctor").join("harden.json")
+}
+
+fn harden(on: bool) {
+    use winreg::{RegKey, enums::*};
+    let root = RegKey::predef(HKEY_CURRENT_USER);
+    let path = saved_state_path();
+    if on {
+        if path.exists() {
+            return; // already applied (and the original values are already saved)
+        }
+        let saved: Vec<Option<u32>> =
+            POLICIES.iter().map(|(k, n)| root.open_subkey(k).and_then(|key| key.get_value::<u32, _>(n)).ok()).collect();
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        if std::fs::write(&path, serde_json::to_vec(&saved).unwrap_or_default()).is_err() {
+            return; // never change settings we could not save
+        }
+        for (k, n) in POLICIES {
+            if let Ok((key, _)) = root.create_subkey(k) {
+                let _ = key.set_value(n, &1u32);
+            }
+        }
+    } else if let Ok(bytes) = std::fs::read(&path) {
+        let saved: Vec<Option<u32>> = serde_json::from_slice(&bytes).unwrap_or_default();
+        for (i, (k, n)) in POLICIES.iter().enumerate() {
+            if let Ok(key) = root.open_subkey_with_flags(k, KEY_SET_VALUE) {
+                let _ = match saved.get(i).copied().flatten() {
+                    Some(v) => key.set_value(n, &v),
+                    None => key.delete_value(n),
+                };
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+}
 
 fn pressed(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
     // High bit set = key currently down.
@@ -31,7 +132,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         // The low-level hook sees Alt as a flag on the event itself (bit 5 of `flags`), which GetAsyncKeyState lags behind.
         let alt = info.flags.0 & 0x20 != 0 || pressed(VK_MENU);
         let mods = Mods { alt, ctrl: pressed(VK_CONTROL), shift: pressed(VK_SHIFT) };
-        if keys::should_block(info.vkCode, mods) {
+        if keys::should_block(info.vkCode, mods, ALLOW_SWITCH.load(Ordering::Relaxed)) {
             return LRESULT(1);
         }
     }
@@ -132,6 +233,43 @@ impl Platform for WindowsPlatform {
             let _ = CloseHandle(h);
             ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
+    }
+
+    fn remote_session(&self) -> bool {
+        unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+    }
+
+    fn debugger_attached(&self) -> bool {
+        unsafe { IsDebuggerPresent().as_bool() }
+    }
+
+    fn clear_clipboard(&self) {
+        unsafe {
+            if OpenClipboard(None).is_ok() {
+                let _ = EmptyClipboard();
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
+    fn harden_os(&self, on: bool) {
+        harden(on);
+    }
+
+    fn overlay_windows(&self) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        unsafe {
+            let _ = EnumWindows(Some(collect_topmost), LPARAM(&mut found as *mut Vec<String> as isize));
+        }
+        let mut names: Vec<String> =
+            found.iter().map(|p| unicou_proctor_proto::preflight::exe_name(p)).filter(|n| !OVERLAY_IGNORE.contains(&n.as_str())).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn set_switch_allowed(&self, allowed: bool) {
+        ALLOW_SWITCH.store(allowed, Ordering::Relaxed);
     }
 
     fn lock_keys(&self, on: bool) {

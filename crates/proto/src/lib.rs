@@ -2,6 +2,9 @@
 //! The Windows-only parts (registry, WebView2, hooks, process/monitor enumeration) live in the agent crate
 //! and feed the values defined here. Server contract: UniCou `docs/05-proctor-api.md`.
 
+pub mod baseline;
+pub mod catalog;
+pub mod clock;
 pub mod config;
 pub mod deeplink;
 pub mod events;

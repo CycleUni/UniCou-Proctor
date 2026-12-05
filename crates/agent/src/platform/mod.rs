@@ -14,7 +14,9 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::MacPlatform as Native;
 
-#[cfg(target_os = "linux")]
+// Also compiled for tests on other Unix hosts, so the Linux code is checked (and its parsers tested) on a Mac.
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform as Native;
@@ -42,6 +44,27 @@ pub trait Platform {
     /// This agent's own executable file name.
     fn own_exe(&self) -> String {
         own_exe_name()
+    }
+    /// A remote-desktop session is driving this machine.
+    fn remote_session(&self) -> bool {
+        false
+    }
+    fn debugger_attached(&self) -> bool {
+        false
+    }
+    fn clear_clipboard(&self) {}
+    /// Close OS-level escape routes (Task Manager, lock/sign-out…) while the exam runs; `false` restores them. Must be
+    /// idempotent and safe to call when nothing was changed.
+    fn harden_os(&self, _on: bool) {}
+    /// Executable names of other programs showing visible always-on-top windows (overlays over the exam).
+    fn overlay_windows(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The exam permits other programs: task switching (Alt+Tab, Cmd+Tab) must stay available. Set before `lock_keys(true)`.
+    fn set_switch_allowed(&self, _allowed: bool) {}
+    /// Start an allowed program from the lab's own catalog (never from a path the server sent).
+    fn launch(&self, path: &str, args: &[String]) -> bool {
+        std::process::Command::new(path).args(args).spawn().is_ok()
     }
     /// Start or stop swallowing task-switching keys (see `unicou_proctor_proto::keys`).
     fn lock_keys(&self, on: bool);
